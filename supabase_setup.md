@@ -95,19 +95,19 @@ create table attendance_records (
 );
 ```
 
-### 3b. Create Auto-Profile Trigger (Locked to Authorized Faculty)
+### 3b. Create Auto-Profile Trigger (Locked to Authorized Users)
 
-This automatically creates a `faculty` row when `vasuch9959@rguktn.ac.in` signs up and blocks any other email at the database level:
+This automatically creates a `faculty` row when `vasuch9959@rguktn.ac.in` or `n230121@rguktn.ac.in` signs up and blocks any other email at the database level:
 
 ```sql
--- Function to handle new user signup (restricted to authorized faculty)
+-- Function to handle new user signup (restricted to authorized users)
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer set search_path = ''
 as $$
 begin
-  if lower(coalesce(new.email, '')) <> 'vasuch9959@rguktn.ac.in' then
+  if lower(coalesce(new.email, '')) not in ('vasuch9959@rguktn.ac.in', 'n230121@rguktn.ac.in') then
     raise exception 'Unauthorized email: %', new.email;
   end if;
 
@@ -146,9 +146,10 @@ create policy "Faculty can view own profile"
   on faculty for select
   using (id = auth.uid());
 
+drop policy if exists "Faculty can insert own profile" on faculty;
 create policy "Faculty can insert own profile"
   on faculty for insert
-  with check (id = auth.uid() and lower(email) = 'vasuch9959@rguktn.ac.in');
+  with check (id = auth.uid() and lower(email) in ('vasuch9959@rguktn.ac.in', 'n230121@rguktn.ac.in'));
 
 create policy "Faculty can update own profile"
   on faculty for update
@@ -325,7 +326,7 @@ AttendMate automatically uploads daily date-wise row logs (`Date | Subject | Sec
 2. Under **OAuth consent screen → Scopes**, add:
    - `https://www.googleapis.com/auth/spreadsheets`
    - `https://www.googleapis.com/auth/drive.file`
-3. Add `vasuch9959@rguktn.ac.in` under **Test Users** if the OAuth consent screen is in Testing mode.
+3. Add both `vasuch9959@rguktn.ac.in` and `n230121@rguktn.ac.in` under **Test Users** if the OAuth consent screen is in Testing mode.
 4. On sign-in, AttendMate automatically creates `"AttendMate — Daily Attendance Log"` in Google Drive (or writes to the Spreadsheet ID configured in **Google Sheets Sync** settings).
 
 ### Option B: Google Apps Script Webhook (Fallback / Token-Free)

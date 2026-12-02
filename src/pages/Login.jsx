@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ALLOWED_FACULTY_EMAIL } from '../lib/constants';
+import { ALLOWED_FACULTY_EMAILS } from '../lib/constants';
 import { useEffect } from 'react';
 import { GraduationCap, ShieldCheck, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -125,11 +125,14 @@ export default function Login() {
           </button>
 
           <div
-            className="mt-5 pt-4 flex items-center justify-center gap-2 text-xs"
+            className="mt-5 pt-4 flex items-center justify-center gap-2 text-xs text-center"
             style={{ borderTop: '1px solid var(--color-border-default)', color: 'var(--color-text-muted)' }}
           >
             <ShieldCheck className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-            <span>Authorized faculty: <strong className="text-slate-300">{ALLOWED_FACULTY_EMAIL}</strong></span>
+            <span>
+              Authorized accounts:{' '}
+              <strong className="text-slate-300">{ALLOWED_FACULTY_EMAILS.join(', ')}</strong>
+            </span>
           </div>
         </div>
 

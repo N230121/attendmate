@@ -1,4 +1,4 @@
-import { HashRouter, Routes, Route } from 'react-router-dom';
+import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -54,6 +54,9 @@ export default function App() {
               <Route path="/roleplay-marks" element={<RolePlayMarks />} />
               <Route path="/roleplay-marks/:sectionId" element={<RolePlayMarks />} />
             </Route>
+
+            {/* Fallback for unknown paths or OAuth error hashes */}
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </HashRouter>
       </AuthProvider>

@@ -1,4 +1,7 @@
-export const ALLOWED_FACULTY_EMAIL = 'vasuch9959@rguktn.ac.in';
+export const ALLOWED_FACULTY_EMAILS = [
+  'vasuch9959@rguktn.ac.in',
+  'n230121@rguktn.ac.in',
+];
 
 export const MAX_SECTION_ROLLS = 60;
 
@@ -32,5 +35,5 @@ export function getLocalDateISO(date = new Date()) {
 }
 
 export function isAllowedFacultyEmail(email) {
-  return (email || '').trim().toLowerCase() === ALLOWED_FACULTY_EMAIL;
+  return ALLOWED_FACULTY_EMAILS.includes((email || '').trim().toLowerCase());
 }

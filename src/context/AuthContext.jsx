@@ -1,12 +1,36 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { supabase } from '../lib/supabaseClient';
-import { ALLOWED_FACULTY_EMAIL, isAllowedFacultyEmail } from '../lib/constants';
+import { ALLOWED_FACULTY_EMAILS, isAllowedFacultyEmail } from '../lib/constants';
 
 const AuthContext = createContext(null);
 
 const GOOGLE_TOKEN_STORAGE_KEY = 'attendmate_google_provider_token';
 const GOOGLE_SHEETS_SCOPES =
   'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
+
+function extractOAuthErrorFromUrl() {
+  const searchParams = new URLSearchParams(window.location.search);
+  const hashRaw = window.location.hash.startsWith('#')
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const hashParams = new URLSearchParams(hashRaw.startsWith('/') ? '' : hashRaw);
+
+  const errorCode = searchParams.get('error_code') || hashParams.get('error_code');
+  const errorDesc =
+    searchParams.get('error_description') || hashParams.get('error_description');
+  const error = searchParams.get('error') || hashParams.get('error');
+
+  if (!error && !errorDesc) return '';
+
+  const decoded = errorDesc ? errorDesc.replace(/\+/g, ' ') : error;
+  if (
+    decoded.toLowerCase().includes('database error saving new user') ||
+    errorCode === 'unexpected_failure'
+  ) {
+    return `Sign-in rejected: access is restricted to ${ALLOWED_FACULTY_EMAILS.join(' and ')}. (${decoded})`;
+  }
+  return decoded;
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -89,7 +113,7 @@ export function AuthProvider({ children }) {
         setUser(null);
         setFaculty(null);
         setAuthError(
-          `Access restricted to ${ALLOWED_FACULTY_EMAIL}. Signed out ${currentUser.email || 'unauthorized account'}.`
+          `Access restricted to ${ALLOWED_FACULTY_EMAILS.join(' and ')}. Signed out ${currentUser.email || 'unauthorized account'}.`
         );
         setLoading(false);
         return;
@@ -112,8 +136,16 @@ export function AuthProvider({ children }) {
     // Clean up any legacy demo-mode flag
     localStorage.removeItem('attendmate_demo_auth');
 
+    // Surface OAuth redirect errors (e.g. rejected email in trigger) cleanly on the login screen
+    const urlError = extractOAuthErrorFromUrl();
+    if (urlError) {
+      setAuthError(urlError);
+      window.history.replaceState({}, document.title, `${window.location.pathname}#/`);
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       handleSession(session);
+      if (urlError) setAuthError(urlError);
     });
 
     const {
@@ -133,8 +165,8 @@ export function AuthProvider({ children }) {
         redirectTo: window.location.origin + window.location.pathname,
         scopes: GOOGLE_SHEETS_SCOPES,
         queryParams: {
-          login_hint: ALLOWED_FACULTY_EMAIL,
-          ...(forceConsent ? { prompt: 'consent', access_type: 'offline' } : {}),
+          prompt: forceConsent ? 'consent select_account' : 'select_account',
+          ...(forceConsent ? { access_type: 'offline' } : {}),
         },
       },
     });
