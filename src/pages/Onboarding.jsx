@@ -67,10 +67,10 @@ export default function Onboarding() {
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold mb-2" style={{ color: 'var(--color-text-primary)' }}>
-            Set up your classes
+            Set up your subjects & classes
           </h1>
           <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-            Add the sections and subjects you teach. You can always add more later.
+            Add a subject and the classes or sections you handle under it. You can add more subjects anytime.
           </p>
         </div>
 

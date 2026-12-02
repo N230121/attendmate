@@ -1,12 +1,11 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import { useStudents } from '../hooks/useStudents';
 import { useSections } from '../hooks/useSections';
 import { useFacultyAssignments } from '../hooks/useFacultyAssignments';
-import { YEAR_LABELS } from '../lib/constants';
+import { YEAR_LABELS, getLocalDateISO } from '../lib/constants';
 import { utils, writeFile } from 'xlsx';
 import {
   ArrowLeft,
@@ -14,21 +13,14 @@ import {
   Save,
   Award,
   Search,
-  Filter,
   CheckCircle2,
-  Clock,
   Sparkles,
   RotateCcw,
   Upload,
-  BookOpen,
-  FileSpreadsheet,
   Check,
   ChevronDown,
-  UserCheck,
   Sliders,
   AlertCircle,
-  HelpCircle,
-  Printer
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -63,7 +55,7 @@ export default function RolePlayMarks() {
   // Activity configuration
   const [activityTitle, setActivityTitle] = useState('Role-Play Activity: Communication & Scenario');
   const [maxMarks, setMaxMarks] = useState(20);
-  const [activityDate, setActivityDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [activityDate, setActivityDate] = useState(() => getLocalDateISO());
 
   // Search and filter
   const [searchQuery, setSearchQuery] = useState('');
@@ -238,10 +230,13 @@ export default function RolePlayMarks() {
         }).filter((r) => r.marks_obtained !== null || r.remarks !== '');
 
         if (rowsToUpsert.length > 0) {
-          // Attempt upsert (silently catch if custom table is not created yet)
-          await supabase.from('roleplay_marks').upsert(rowsToUpsert, {
+          // Attempt upsert (log calmly if optional table is not created yet)
+          const { error: dbErr } = await supabase.from('roleplay_marks').upsert(rowsToUpsert, {
             onConflict: 'section_id, student_id, activity_title',
           });
+          if (dbErr) {
+            console.info('Supabase sync skipped (local storage verified):', dbErr.message);
+          }
         }
       } catch (dbErr) {
         // Fallback is already saved in localStorage, notify user calmly
@@ -485,11 +480,6 @@ export default function RolePlayMarks() {
 
     writeFile(wb, fileName);
     toast.success(`Exported ${fileName} successfully!`);
-  }
-
-  // Print view
-  function handlePrint() {
-    window.print();
   }
 
   return (

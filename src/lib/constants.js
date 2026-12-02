@@ -1,3 +1,7 @@
+export const ALLOWED_FACULTY_EMAIL = 'vasuch9959@rguktn.ac.in';
+
+export const MAX_SECTION_ROLLS = 60;
+
 export const YEARS = ['E1', 'E2', 'E3', 'E4'];
 
 export const SEMESTERS = [
@@ -16,3 +20,17 @@ export const YEAR_LABELS = {
   E3: '3rd Year',
   E4: '4th Year',
 };
+
+/**
+ * Returns local calendar date formatted as YYYY-MM-DD (avoids UTC day shift).
+ */
+export function getLocalDateISO(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function isAllowedFacultyEmail(email) {
+  return (email || '').trim().toLowerCase() === ALLOWED_FACULTY_EMAIL;
+}

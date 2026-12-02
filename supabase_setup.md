@@ -95,24 +95,29 @@ create table attendance_records (
 );
 ```
 
-### 3b. Create Auto-Profile Trigger
+### 3b. Create Auto-Profile Trigger (Locked to Authorized Faculty)
 
-This automatically creates a `faculty` row when a new user signs up:
+This automatically creates a `faculty` row when `vasuch9959@rguktn.ac.in` signs up and blocks any other email at the database level:
 
 ```sql
--- Function to handle new user signup
+-- Function to handle new user signup (restricted to authorized faculty)
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer set search_path = ''
 as $$
 begin
+  if lower(coalesce(new.email, '')) <> 'vasuch9959@rguktn.ac.in' then
+    raise exception 'Unauthorized email: %', new.email;
+  end if;
+
   insert into public.faculty (id, email, full_name)
   values (
     new.id,
     new.email,
     coalesce(new.raw_user_meta_data ->> 'full_name', new.raw_user_meta_data ->> 'name', '')
-  );
+  )
+  on conflict (id) do nothing;
   return new;
 end;
 $$;
@@ -135,11 +140,15 @@ alter table attendance_sessions enable row level security;
 alter table attendance_records enable row level security;
 
 -- ============================================
--- FACULTY: users can only read/update their own row
+-- FACULTY: users can only read/insert/update their own row
 -- ============================================
 create policy "Faculty can view own profile"
   on faculty for select
   using (id = auth.uid());
+
+create policy "Faculty can insert own profile"
+  on faculty for insert
+  with check (id = auth.uid() and lower(email) = 'vasuch9959@rguktn.ac.in');
 
 create policy "Faculty can update own profile"
   on faculty for update
@@ -292,19 +301,41 @@ create policy "Faculty can update records in own sessions"
 
 ---
 
-## 6. GitHub Secrets (for deployment)
+## 6. GitHub Secrets & Optional Google Sheets Env Vars
 
 In your GitHub repo settings (**Settings → Secrets and variables → Actions**), add:
 
 - `VITE_SUPABASE_URL` — your Supabase project URL
-- `VITE_SUPABASE_URL` — your Supabase project URL
 - `VITE_SUPABASE_ANON_KEY` — your Supabase anon/public key
+- `VITE_GOOGLE_SHEET_ID` — *(optional)* default Google Spreadsheet ID for attendance logs
+- `VITE_GOOGLE_SHEETS_WEBHOOK_URL` — *(optional)* Google Apps Script Web App URL fallback
 
 These are injected at build time by the GitHub Actions workflow.
 
 ---
 
-## 7. Role-Play Marks Table (Optional for Database Sync)
+## 7. Google Sheets Auto-Sync Setup (OAuth + Apps Script Fallback)
+
+AttendMate automatically uploads daily date-wise row logs (`Date | Subject | Section | Year | Semester | Session Type | Roll No | Student ID | Student Name | Status | Marked At`) whenever attendance is submitted:
+
+### Option A: Direct Google Sheets API (Primary via Google OAuth)
+1. In [Google Cloud Console](https://console.cloud.google.com/), select your OAuth project and enable:
+   - **Google Sheets API**
+   - **Google Drive API**
+2. Under **OAuth consent screen → Scopes**, add:
+   - `https://www.googleapis.com/auth/spreadsheets`
+   - `https://www.googleapis.com/auth/drive.file`
+3. Add `vasuch9959@rguktn.ac.in` under **Test Users** if the OAuth consent screen is in Testing mode.
+4. On sign-in, AttendMate automatically creates `"AttendMate — Daily Attendance Log"` in Google Drive (or writes to the Spreadsheet ID configured in **Google Sheets Sync** settings).
+
+### Option B: Google Apps Script Webhook (Fallback / Token-Free)
+1. Open your target Google Sheet → **Extensions → Apps Script**.
+2. Paste the Web App code from AttendMate's **Google Sheets Sync** modal (`APPS_SCRIPT_TEMPLATE` in `src/lib/googleSheets.js`).
+3. Click **Deploy → New deployment → Web app**, execute as **Me**, access **Anyone**, and paste the `/exec` URL into AttendMate's **Google Sheets Sync** settings (or `VITE_GOOGLE_SHEETS_WEBHOOK_URL`).
+
+---
+
+## 8. Role-Play Marks Table (Optional for Database Sync)
 
 To enable persistent database synchronization across multiple devices for Role-Play evaluation marks:
 

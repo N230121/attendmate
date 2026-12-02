@@ -1,12 +1,13 @@
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { ALLOWED_FACULTY_EMAIL } from '../lib/constants';
 import { useEffect } from 'react';
-import { GraduationCap, LogIn } from 'lucide-react';
+import { GraduationCap, ShieldCheck, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Toaster } from 'react-hot-toast';
 
 export default function Login() {
-  const { user, isOnboarded, loading, signInWithGoogle, signInDemo } = useAuth();
+  const { user, isOnboarded, loading, authError, signInWithGoogle } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -19,7 +20,7 @@ export default function Login() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      toast.error('Failed to sign in. Please try again.');
+      toast.error('Failed to sign in with Google. Please try again.');
     }
   }
 
@@ -68,19 +69,33 @@ export default function Login() {
           <h1 className="text-4xl font-extrabold text-gradient mb-2">
             AttendMate
           </h1>
-          <p className="text-center text-sm" style={{ color: 'var(--color-text-secondary)', maxWidth: '20rem' }}>
-            Smart attendance & role-play marks tracking for college faculty.
+          <p className="text-center text-sm" style={{ color: 'var(--color-text-secondary)', maxWidth: '22rem' }}>
+            Smart seat-grid attendance, Excel roster import, and automatic Google Sheets sync.
           </p>
         </div>
 
         {/* Login card */}
         <div className="glass-card p-6 sm:p-8 fade-in" style={{ animationDelay: '0.1s' }}>
           <h2 className="text-xl font-bold text-center mb-2" style={{ color: 'var(--color-text-primary)' }}>
-            Welcome back
+            Faculty Sign In
           </h2>
           <p className="text-sm text-center mb-6" style={{ color: 'var(--color-text-secondary)' }}>
-            Sign in with your Google account or explore in demo mode
+            Sign in with your authorized Google account to manage classes and sync attendance to Google Sheets.
           </p>
+
+          {authError && (
+            <div
+              className="mb-4 p-3 rounded-xl flex items-start gap-2.5 text-xs"
+              style={{
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+              }}
+            >
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-red-400" />
+              <span>{authError}</span>
+            </div>
+          )}
 
           <button
             onClick={handleLogin}
@@ -109,18 +124,13 @@ export default function Login() {
             Continue with Google
           </button>
 
-          <div className="flex items-center my-4">
-            <div className="flex-1 border-t border-slate-700/60" />
-            <span className="px-3 text-xs text-slate-500 font-medium">OR</span>
-            <div className="flex-1 border-t border-slate-700/60" />
-          </div>
-
-          <button
-            onClick={signInDemo}
-            className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-semibold text-xs transition-all btn-secondary cursor-pointer"
+          <div
+            className="mt-5 pt-4 flex items-center justify-center gap-2 text-xs"
+            style={{ borderTop: '1px solid var(--color-border-default)', color: 'var(--color-text-muted)' }}
           >
-            <span>Explore Demo Mode (Instant Faculty Access)</span>
-          </button>
+            <ShieldCheck className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            <span>Authorized faculty: <strong className="text-slate-300">{ALLOWED_FACULTY_EMAIL}</strong></span>
+          </div>
         </div>
 
         {/* Footer */}
@@ -128,7 +138,7 @@ export default function Login() {
           className="text-center text-xs mt-6 fade-in"
           style={{ color: 'var(--color-text-muted)', animationDelay: '0.2s' }}
         >
-          Built for faster attendance, fewer spreadsheets.
+          Built for faster attendance, automatic Google Sheets sync & fewer spreadsheets.
         </p>
       </div>
     </div>

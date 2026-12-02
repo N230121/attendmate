@@ -4,24 +4,39 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../context/AuthContext';
 import { useStudents } from '../hooks/useStudents';
-import { YEAR_LABELS, SESSION_TYPES } from '../lib/constants';
+import { YEAR_LABELS, SESSION_TYPES, getLocalDateISO } from '../lib/constants';
+import {
+  SHEET_HEADERS,
+  syncAttendanceToGoogleSheets,
+  getSheetsConfig,
+  getSpreadsheetUrl,
+} from '../lib/googleSheets';
 import { utils, writeFile } from 'xlsx';
 import {
-  ArrowLeft, Download, Calendar, Filter, Table2,
+  ArrowLeft,
+  Download,
+  Table2,
+  FileSpreadsheet,
+  RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 export default function Reports() {
   const { assignmentId } = useParams();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, googleAccessToken, clearGoogleToken } = useAuth();
 
-  // Default to current month range
+  // Default to current month range (local timezone)
   const today = new Date();
   const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-  const [startDate, setStartDate] = useState(firstOfMonth.toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(today.toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(() => getLocalDateISO(firstOfMonth));
+  const [endDate, setEndDate] = useState(() => getLocalDateISO(today));
   const [sessionType, setSessionType] = useState('class');
+  const [syncingSheets, setSyncingSheets] = useState(false);
+
+  const sheetsConfig = getSheetsConfig(user?.id);
+  const configuredSheetUrl = getSpreadsheetUrl(sheetsConfig.spreadsheetId);
 
   // Fetch assignment
   const { data: assignment, isLoading: assignmentLoading } = useQuery({
@@ -59,11 +74,7 @@ export default function Reports() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from('attendance_sessions')
-        .select(`
-          id,
-          session_date,
-          session_type
-        `)
+        .select('id, session_date, session_type')
         .eq('faculty_id', user.id)
         .eq('section_id', sectionId)
         .eq('subject_name', assignment.subject_name)
@@ -94,10 +105,10 @@ export default function Reports() {
     enabled: sessionIds.length > 0,
   });
 
-  // Build pivot table data
+  // Build pivot table data & session record map
   const pivotData = useMemo(() => {
     if (!students || !sessions || !records) return null;
-    if (sessions.length === 0) return { rows: [], dates: [] };
+    if (sessions.length === 0) return { rows: [], dates: [], recordMap: {} };
 
     // Build a map: sessionId -> { studentId -> status }
     const recordMap = {};
@@ -116,11 +127,11 @@ export default function Reports() {
         return status;
       });
 
-      const percentage = sessions.length > 0
-        ? Math.round((presentCount / sessions.length) * 100)
-        : 0;
+      const percentage =
+        sessions.length > 0 ? Math.round((presentCount / sessions.length) * 100) : 0;
 
       return {
+        id: student.id,
         roll_number: student.roll_number,
         student_id: student.student_id,
         full_name: student.full_name,
@@ -130,20 +141,23 @@ export default function Reports() {
       };
     });
 
-    return { rows, dates };
+    return { rows, dates, recordMap };
   }, [students, sessions, records]);
 
-  function handleExport() {
+  function handleExportMatrix() {
     if (!pivotData || pivotData.rows.length === 0) {
       toast.error('No data to export.');
       return;
     }
 
-    // Build sheet data
     const header = [
-      'Roll Number', 'Student ID', 'Name',
+      'Roll Number',
+      'Student ID',
+      'Name',
       ...pivotData.dates.map((d) => formatDate(d)),
-      'Present', 'Total', '%',
+      'Present',
+      'Total',
+      '%',
     ];
 
     const sheetData = [header];
@@ -152,7 +166,7 @@ export default function Reports() {
         row.roll_number,
         row.student_id,
         row.full_name,
-        ...row.statuses.map((s) => s === 'present' ? 'P' : 'A'),
+        ...row.statuses.map((s) => (s === 'present' ? 'P' : 'A')),
         row.presentCount,
         sessions.length,
         row.percentage,
@@ -160,12 +174,14 @@ export default function Reports() {
     });
 
     const ws = utils.aoa_to_sheet(sheetData);
-
-    // Set column widths
     ws['!cols'] = [
-      { wch: 12 }, { wch: 14 }, { wch: 25 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 25 },
       ...pivotData.dates.map(() => ({ wch: 10 })),
-      { wch: 8 }, { wch: 6 }, { wch: 5 },
+      { wch: 8 },
+      { wch: 6 },
+      { wch: 6 },
     ];
 
     const wb = utils.book_new();
@@ -176,7 +192,113 @@ export default function Reports() {
     const fileName = `${assignment.section.section_name}_${assignment.subject_name}${typeLabel}_${monthLabel}.xlsx`;
 
     writeFile(wb, fileName);
-    toast.success('Excel file downloaded!');
+    toast.success('Date-wise matrix Excel downloaded!');
+  }
+
+  function handleExportRowLog() {
+    if (!pivotData || pivotData.rows.length === 0 || !sessions?.length) {
+      toast.error('No data to export.');
+      return;
+    }
+
+    const typeLabel = sessionType === 'lab' ? 'Lab' : 'Class';
+    const sheetData = [SHEET_HEADERS];
+    const exportedAt = new Date().toLocaleString('en-IN');
+
+    sessions.forEach((session) => {
+      const sessMap = pivotData.recordMap[session.id] || {};
+      students.forEach((student) => {
+        sheetData.push([
+          session.session_date,
+          assignment.subject_name,
+          assignment.section.section_name,
+          assignment.section.year,
+          String(assignment.section.semester),
+          typeLabel,
+          student.roll_number,
+          student.student_id,
+          student.full_name,
+          sessMap[student.id] === 'present' ? 'Present' : 'Absent',
+          exportedAt,
+        ]);
+      });
+    });
+
+    const ws = utils.aoa_to_sheet(sheetData);
+    ws['!cols'] = [
+      { wch: 12 },
+      { wch: 24 },
+      { wch: 12 },
+      { wch: 6 },
+      { wch: 9 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 26 },
+      { wch: 10 },
+      { wch: 20 },
+    ];
+
+    const wb = utils.book_new();
+    utils.book_append_sheet(wb, ws, 'Attendance Log');
+
+    const fileName = `${assignment.section.section_name}_${assignment.subject_name}_RowLog_${startDate}_to_${endDate}.xlsx`;
+    writeFile(wb, fileName);
+    toast.success('Daily row-log Excel downloaded!');
+  }
+
+  async function handleSyncRangeToSheets() {
+    if (!sessions?.length || !students?.length || !pivotData) {
+      toast.error('No sessions to sync.');
+      return;
+    }
+
+    setSyncingSheets(true);
+    let syncedCount = 0;
+    let lastUrl = '';
+    let lastError = '';
+
+    try {
+      for (const session of sessions) {
+        const sessMap = {};
+        students.forEach((st) => {
+          sessMap[st.id] = pivotData.recordMap[session.id]?.[st.id] || 'absent';
+        });
+
+        const res = await syncAttendanceToGoogleSheets({
+          userId: user?.id,
+          googleAccessToken,
+          onTokenExpired: clearGoogleToken,
+          sessionMeta: {
+            sessionDate: session.session_date,
+            subjectName: assignment.subject_name,
+            sectionName: assignment.section.section_name,
+            year: assignment.section.year,
+            semester: assignment.section.semester,
+            sessionType: session.session_type,
+          },
+          students,
+          attendanceMap: sessMap,
+        });
+
+        if (res.synced) {
+          syncedCount++;
+          if (res.spreadsheetUrl) lastUrl = res.spreadsheetUrl;
+        } else {
+          lastError = res.error || res.reason || 'Sync failed';
+          break;
+        }
+      }
+
+      if (syncedCount === sessions.length) {
+        toast.success(`Synced all ${syncedCount} session(s) to Google Sheets!`);
+        if (lastUrl) window.open(lastUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        toast.error(lastError || 'Google Sheets sync interrupted.');
+      }
+    } finally {
+      setSyncingSheets(false);
+    }
   }
 
   function formatDate(dateStr) {
@@ -215,26 +337,42 @@ export default function Reports() {
   return (
     <div className="page-container">
       {/* Header */}
-      <div className="flex items-center gap-3 mb-6">
-        <button
-          onClick={() => navigate('/dashboard')}
-          className="p-2 rounded-xl cursor-pointer"
-          style={{
-            background: 'var(--color-bg-card)',
-            border: '1px solid var(--color-border-default)',
-            color: 'var(--color-text-secondary)',
-          }}
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold" style={{ color: 'var(--color-text-primary)' }}>
-            Reports
-          </h1>
-          <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-            {assignment.subject_name} • {assignment.section.section_name} • {YEAR_LABELS[assignment.section.year]}
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => navigate('/dashboard')}
+            className="p-2 rounded-xl cursor-pointer"
+            style={{
+              background: 'var(--color-bg-card)',
+              border: '1px solid var(--color-border-default)',
+              color: 'var(--color-text-secondary)',
+            }}
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-xl sm:text-2xl font-extrabold" style={{ color: 'var(--color-text-primary)' }}>
+              Reports & Exports
+            </h1>
+            <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
+              {assignment.subject_name} • {assignment.section.section_name} •{' '}
+              {YEAR_LABELS[assignment.section.year]}
+            </p>
+          </div>
         </div>
+
+        {configuredSheetUrl && (
+          <a
+            href={configuredSheetUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="btn-secondary text-xs py-2 px-3 no-underline"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            Open Google Sheet
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        )}
       </div>
 
       {/* Filters */}
@@ -273,9 +411,10 @@ export default function Reports() {
                   onClick={() => setSessionType(t.value)}
                   className="px-4 py-2 text-sm font-semibold cursor-pointer transition-all"
                   style={{
-                    background: sessionType === t.value
-                      ? 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
-                      : 'transparent',
+                    background:
+                      sessionType === t.value
+                        ? 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
+                        : 'transparent',
                     color: sessionType === t.value ? 'white' : 'var(--color-text-secondary)',
                     border: 'none',
                   }}
@@ -285,10 +424,35 @@ export default function Reports() {
               ))}
             </div>
           </div>
-          <button onClick={handleExport} className="btn-primary" disabled={!pivotData || pivotData.rows.length === 0}>
-            <Download className="w-4 h-4" />
-            <span className="hidden sm:inline">Export Excel</span>
-          </button>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={handleSyncRangeToSheets}
+              className="btn-secondary text-sm py-2.5 px-3.5"
+              disabled={syncingSheets || !pivotData || pivotData.rows.length === 0}
+              title="Push selected sessions to Google Sheets"
+            >
+              <RefreshCw className={`w-4 h-4 text-emerald-400 ${syncingSheets ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{syncingSheets ? 'Syncing...' : 'Sync to Google Sheet'}</span>
+            </button>
+            <button
+              onClick={handleExportRowLog}
+              className="btn-secondary text-sm py-2.5 px-3.5"
+              disabled={!pivotData || pivotData.rows.length === 0}
+              title="Export date-wise daily row log (.xlsx)"
+            >
+              <Download className="w-4 h-4" />
+              <span className="hidden sm:inline">Row-Log .xlsx</span>
+            </button>
+            <button
+              onClick={handleExportMatrix}
+              className="btn-primary text-sm py-2.5 px-4"
+              disabled={!pivotData || pivotData.rows.length === 0}
+            >
+              <Download className="w-4 h-4" />
+              <span className="hidden sm:inline">Matrix .xlsx</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -318,7 +482,8 @@ export default function Reports() {
             <table className="w-full text-sm">
               <thead>
                 <tr style={{ background: 'rgba(30, 41, 59, 0.8)' }}>
-                  <th className="text-left py-3 px-3 font-semibold sticky left-0 z-10"
+                  <th
+                    className="text-left py-3 px-3 font-semibold sticky left-0 z-10"
                     style={{
                       color: 'var(--color-text-secondary)',
                       background: 'rgba(30, 41, 59, 0.95)',
@@ -327,19 +492,29 @@ export default function Reports() {
                   >
                     Roll
                   </th>
-                  <th className="text-left py-3 px-3 font-semibold"
+                  <th
+                    className="text-left py-3 px-3 font-semibold"
+                    style={{ color: 'var(--color-text-secondary)', minWidth: '8rem' }}
+                  >
+                    Student ID
+                  </th>
+                  <th
+                    className="text-left py-3 px-3 font-semibold"
                     style={{ color: 'var(--color-text-secondary)', minWidth: '10rem' }}
                   >
                     Name
                   </th>
                   {pivotData.dates.map((date) => (
-                    <th key={date} className="text-center py-3 px-2 font-semibold"
+                    <th
+                      key={date}
+                      className="text-center py-3 px-2 font-semibold"
                       style={{ color: 'var(--color-text-secondary)', minWidth: '4rem' }}
                     >
                       {formatDate(date)}
                     </th>
                   ))}
-                  <th className="text-center py-3 px-3 font-semibold"
+                  <th
+                    className="text-center py-3 px-3 font-semibold"
                     style={{ color: 'var(--color-accent-start)', minWidth: '3.5rem' }}
                   >
                     %
@@ -348,17 +523,18 @@ export default function Reports() {
               </thead>
               <tbody>
                 {pivotData.rows.map((row) => (
-                  <tr
-                    key={row.roll_number}
-                    style={{ borderBottom: '1px solid var(--color-border-default)' }}
-                  >
-                    <td className="py-2.5 px-3 font-medium sticky left-0 z-10"
+                  <tr key={row.id} style={{ borderBottom: '1px solid var(--color-border-default)' }}>
+                    <td
+                      className="py-2.5 px-3 font-mono font-medium sticky left-0 z-10"
                       style={{
                         color: 'var(--color-text-primary)',
                         background: 'var(--color-bg-secondary)',
                       }}
                     >
                       {row.roll_number}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+                      {row.student_id}
                     </td>
                     <td className="py-2.5 px-3 truncate" style={{ color: 'var(--color-text-primary)' }}>
                       {row.full_name}
@@ -368,25 +544,24 @@ export default function Reports() {
                         <span
                           className="inline-block w-7 h-7 rounded-lg text-xs font-bold leading-7"
                           style={{
-                            background: status === 'present'
-                              ? 'rgba(16, 185, 129, 0.15)'
-                              : 'rgba(239, 68, 68, 0.1)',
-                            color: status === 'present'
-                              ? 'var(--color-success)'
-                              : 'var(--color-danger)',
+                            background:
+                              status === 'present' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.1)',
+                            color: status === 'present' ? 'var(--color-success)' : 'var(--color-danger)',
                           }}
                         >
                           {status === 'present' ? 'P' : 'A'}
                         </span>
                       </td>
                     ))}
-                    <td className="text-center py-2.5 px-3 font-bold"
+                    <td
+                      className="text-center py-2.5 px-3 font-bold"
                       style={{
-                        color: row.percentage >= 75
-                          ? 'var(--color-success)'
-                          : row.percentage >= 50
-                          ? 'var(--color-warning)'
-                          : 'var(--color-danger)',
+                        color:
+                          row.percentage >= 75
+                            ? 'var(--color-success)'
+                            : row.percentage >= 50
+                            ? 'var(--color-warning)'
+                            : 'var(--color-danger)',
                       }}
                     >
                       {row.percentage}%
@@ -398,7 +573,8 @@ export default function Reports() {
           </div>
 
           {/* Summary */}
-          <div className="p-4 flex items-center justify-between text-sm"
+          <div
+            className="p-4 flex flex-wrap items-center justify-between gap-2 text-sm"
             style={{
               borderTop: '1px solid var(--color-border-default)',
               background: 'rgba(30, 41, 59, 0.5)',
@@ -407,10 +583,16 @@ export default function Reports() {
             <span style={{ color: 'var(--color-text-secondary)' }}>
               {pivotData.rows.length} students • {pivotData.dates.length} sessions
             </span>
-            <button onClick={handleExport} className="btn-primary text-sm py-2">
-              <Download className="w-4 h-4" />
-              Download .xlsx
-            </button>
+            <div className="flex gap-2">
+              <button onClick={handleExportRowLog} className="btn-secondary text-sm py-2">
+                <Download className="w-4 h-4" />
+                Row-Log .xlsx
+              </button>
+              <button onClick={handleExportMatrix} className="btn-primary text-sm py-2">
+                <Download className="w-4 h-4" />
+                Matrix .xlsx
+              </button>
+            </div>
           </div>
         </div>
       )}
