@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabaseClient';
@@ -19,6 +19,7 @@ import {
   FileSpreadsheet,
   RefreshCw,
   ExternalLink,
+  CalendarRange,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -27,11 +28,10 @@ export default function Reports() {
   const navigate = useNavigate();
   const { user, googleAccessToken, clearGoogleToken } = useAuth();
 
-  // Default to current month range (local timezone)
-  const today = new Date();
-  const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-  const [startDate, setStartDate] = useState(() => getLocalDateISO(firstOfMonth));
-  const [endDate, setEndDate] = useState(() => getLocalDateISO(today));
+  const todayStr = getLocalDateISO();
+  const [rangeMode, setRangeMode] = useState('since_start'); // 'since_start' | 'custom'
+  const [startDate, setStartDate] = useState(todayStr);
+  const [endDate, setEndDate] = useState(todayStr);
   const [sessionType, setSessionType] = useState('class');
   const [syncingSheets, setSyncingSheets] = useState(false);
 
@@ -68,9 +68,48 @@ export default function Reports() {
   // Fetch students
   const { data: students, isLoading: studentsLoading } = useStudents(sectionId);
 
+  // Fetch earliest attendance session date for this class & session type
+  const { data: firstSessionDate, isLoading: firstDateLoading } = useQuery({
+    queryKey: ['first-session-date', sectionId, assignment?.subject_name, sessionType],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('attendance_sessions')
+        .select('session_date')
+        .eq('faculty_id', user.id)
+        .eq('section_id', sectionId)
+        .eq('subject_name', assignment.subject_name)
+        .eq('session_type', sessionType)
+        .order('session_date', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) throw error;
+      return data?.session_date || null;
+    },
+    enabled: !!sectionId && !!assignment?.subject_name,
+  });
+
+  // Keep inputs synced when in 'since_start' mode
+  useEffect(() => {
+    if (rangeMode === 'since_start') {
+      setStartDate(firstSessionDate || todayStr);
+      setEndDate(todayStr);
+    }
+  }, [rangeMode, firstSessionDate, todayStr]);
+
+  const activeStartDate = rangeMode === 'since_start' ? (firstSessionDate || todayStr) : startDate;
+  const activeEndDate = rangeMode === 'since_start' ? todayStr : endDate;
+
   // Fetch sessions in date range
   const { data: sessions, isLoading: sessionsLoading } = useQuery({
-    queryKey: ['report-sessions', sectionId, assignment?.subject_name, startDate, endDate, sessionType],
+    queryKey: [
+      'report-sessions',
+      sectionId,
+      assignment?.subject_name,
+      activeStartDate,
+      activeEndDate,
+      sessionType,
+    ],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('attendance_sessions')
@@ -79,14 +118,19 @@ export default function Reports() {
         .eq('section_id', sectionId)
         .eq('subject_name', assignment.subject_name)
         .eq('session_type', sessionType)
-        .gte('session_date', startDate)
-        .lte('session_date', endDate)
+        .gte('session_date', activeStartDate)
+        .lte('session_date', activeEndDate)
         .order('session_date', { ascending: true });
 
       if (error) throw error;
       return data || [];
     },
-    enabled: !!sectionId && !!assignment?.subject_name && !!startDate && !!endDate,
+    enabled:
+      !!sectionId &&
+      !!assignment?.subject_name &&
+      !!activeStartDate &&
+      !!activeEndDate &&
+      (rangeMode === 'custom' || !firstDateLoading),
   });
 
   // Fetch all records for those sessions
@@ -188,8 +232,7 @@ export default function Reports() {
     utils.book_append_sheet(wb, ws, 'Attendance');
 
     const typeLabel = sessionType === 'lab' ? '_Lab' : '';
-    const monthLabel = formatMonthYear(startDate);
-    const fileName = `${assignment.section.section_name}_${assignment.subject_name}${typeLabel}_${monthLabel}.xlsx`;
+    const fileName = `${assignment.section.section_name}_${assignment.subject_name}${typeLabel}_${activeStartDate}_to_${activeEndDate}.xlsx`;
 
     writeFile(wb, fileName);
     toast.success('Date-wise matrix Excel downloaded!');
@@ -242,7 +285,7 @@ export default function Reports() {
     const wb = utils.book_new();
     utils.book_append_sheet(wb, ws, 'Attendance Log');
 
-    const fileName = `${assignment.section.section_name}_${assignment.subject_name}_RowLog_${startDate}_to_${endDate}.xlsx`;
+    const fileName = `${assignment.section.section_name}_${assignment.subject_name}_RowLog_${activeStartDate}_to_${activeEndDate}.xlsx`;
     writeFile(wb, fileName);
     toast.success('Daily row-log Excel downloaded!');
   }
@@ -306,12 +349,12 @@ export default function Reports() {
     return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
   }
 
-  function formatMonthYear(dateStr) {
-    const d = new Date(dateStr + 'T00:00:00');
-    return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }).replace(' ', '');
-  }
-
-  const isLoading = assignmentLoading || studentsLoading || sessionsLoading || recordsLoading;
+  const isLoading =
+    assignmentLoading ||
+    studentsLoading ||
+    firstDateLoading ||
+    sessionsLoading ||
+    recordsLoading;
 
   if (assignmentLoading) {
     return (
@@ -376,27 +419,80 @@ export default function Reports() {
       </div>
 
       {/* Filters */}
-      <div className="glass-card p-4 mb-6 fade-in">
+      <div className="glass-card p-4 mb-6 fade-in space-y-3">
+        {/* Range mode selector */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3" style={{ borderBottom: '1px solid var(--color-border-default)' }}>
+          <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
+            <CalendarRange className="w-4 h-4 text-indigo-400" />
+            <span>Date Range Mode:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-xl overflow-hidden" style={{ border: '1px solid var(--color-border-default)' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setRangeMode('since_start');
+                  setStartDate(firstSessionDate || todayStr);
+                  setEndDate(todayStr);
+                }}
+                className="px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-all"
+                style={{
+                  background:
+                    rangeMode === 'since_start'
+                      ? 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
+                      : 'transparent',
+                  color: rangeMode === 'since_start' ? 'white' : 'var(--color-text-secondary)',
+                  border: 'none',
+                }}
+              >
+                All Since Class Started
+                {firstSessionDate ? ` (${formatDate(firstSessionDate)} → Today)` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRangeMode('custom')}
+                className="px-3.5 py-1.5 text-xs font-semibold cursor-pointer transition-all"
+                style={{
+                  background:
+                    rangeMode === 'custom'
+                      ? 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
+                      : 'transparent',
+                  color: rangeMode === 'custom' ? 'white' : 'var(--color-text-secondary)',
+                  border: 'none',
+                }}
+              >
+                Custom Date Range
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex-1 min-w-[8rem]">
             <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--color-text-secondary)' }}>
-              From
+              From {rangeMode === 'since_start' && firstSessionDate ? '(First Class)' : ''}
             </label>
             <input
               type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              value={activeStartDate}
+              onChange={(e) => {
+                setRangeMode('custom');
+                setStartDate(e.target.value);
+              }}
               className="input-field"
             />
           </div>
           <div className="flex-1 min-w-[8rem]">
             <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--color-text-secondary)' }}>
-              To
+              To {rangeMode === 'since_start' ? '(Today)' : ''}
             </label>
             <input
               type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              value={activeEndDate}
+              onChange={(e) => {
+                setRangeMode('custom');
+                setEndDate(e.target.value);
+              }}
               className="input-field"
             />
           </div>

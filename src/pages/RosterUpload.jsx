@@ -67,6 +67,24 @@ export default function RosterUpload() {
   // Get existing students for this section
   const { data: existingStudents } = useStudents(sectionId);
 
+  const existingRollSet = useMemo(() => {
+    return new Set((existingStudents || []).map((s) => String(s.roll_number).trim()));
+  }, [existingStudents]);
+
+  const previewCounts = useMemo(() => {
+    if (!parsedRows) return { added: 0, updated: 0 };
+    let added = 0;
+    let updated = 0;
+    parsedRows.forEach((r) => {
+      if (existingRollSet.has(String(r.roll_number).trim())) {
+        updated++;
+      } else {
+        added++;
+      }
+    });
+    return { added, updated };
+  }, [parsedRows, existingRollSet]);
+
   const filteredExisting = useMemo(() => {
     if (!existingStudents) return [];
     const q = searchQuery.trim().toLowerCase();
@@ -79,7 +97,7 @@ export default function RosterUpload() {
     );
   }, [existingStudents, searchQuery]);
 
-  function handleDownloadTemplate() {
+  function getSampleWorksheet() {
     const sampleRows = [
       ['roll_number', 'student_id', 'full_name'],
       ['1', 'N210001', 'A. Sai Kumar'],
@@ -88,10 +106,30 @@ export default function RosterUpload() {
     ];
     const ws = utils.aoa_to_sheet(sampleRows);
     ws['!cols'] = [{ wch: 14 }, { wch: 16 }, { wch: 28 }];
+    return ws;
+  }
+
+  function handleDownloadExcelTemplate() {
+    const ws = getSampleWorksheet();
     const wb = utils.book_new();
     utils.book_append_sheet(wb, ws, 'RosterTemplate');
     writeFile(wb, `Roster_Template_${section?.section_name || 'Section'}.xlsx`);
     toast.success('Sample Excel template downloaded!');
+  }
+
+  function handleDownloadCsvTemplate() {
+    const ws = getSampleWorksheet();
+    const csv = utils.sheet_to_csv(ws);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Roster_Template_${section?.section_name || 'Section'}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success('Sample CSV template downloaded!');
   }
 
   function handleFileSelect(e) {
@@ -101,15 +139,24 @@ export default function RosterUpload() {
     setFileName(file.name);
     setParseError(null);
 
+    const isCsv = file.name.toLowerCase().endsWith('.csv') || file.type === 'text/csv';
     const reader = new FileReader();
+
     reader.onload = (evt) => {
       try {
-        const wb = read(evt.target.result, { type: 'array' });
+        let wb;
+        if (isCsv) {
+          const text = String(evt.target.result || '').replace(/^\uFEFF/, '');
+          wb = read(text, { type: 'string', raw: false });
+        } else {
+          wb = read(evt.target.result, { type: 'array' });
+        }
+
         const ws = wb.Sheets[wb.SheetNames[0]];
         const json = utils.sheet_to_json(ws, { defval: '' });
 
         if (json.length === 0) {
-          setParseError('The spreadsheet is empty.');
+          setParseError('The file is empty.');
           setParsedRows(null);
           return;
         }
@@ -124,7 +171,7 @@ export default function RosterUpload() {
           return obj;
         });
 
-        // Validate columns exist in at least the header keys
+        // Validate columns exist in header keys
         const headerKeys = Object.keys(normalized[0]);
         const hasRoll = ROLL_KEYS.some((k) => headerKeys.includes(k));
         const hasId = ID_KEYS.some((k) => headerKeys.includes(k));
@@ -157,7 +204,7 @@ export default function RosterUpload() {
           return;
         }
 
-        // Check for duplicate roll numbers
+        // Check for duplicate roll numbers inside the uploaded file
         const rollSet = new Set();
         const dupes = [];
         mapped.forEach((r) => {
@@ -178,7 +225,12 @@ export default function RosterUpload() {
         console.error(err);
       }
     };
-    reader.readAsArrayBuffer(file);
+
+    if (isCsv) {
+      reader.readAsText(file, 'UTF-8');
+    } else {
+      reader.readAsArrayBuffer(file);
+    }
   }
 
   async function handleUpload() {
@@ -199,7 +251,9 @@ export default function RosterUpload() {
 
       if (error) throw error;
 
-      toast.success(`${records.length} students uploaded successfully!`);
+      toast.success(
+        `Roster saved! ${previewCounts.added} added, ${previewCounts.updated} updated.`
+      );
       queryClient.invalidateQueries({ queryKey: ['students', sectionId] });
       setParsedRows(null);
       setFileName('');
@@ -294,13 +348,19 @@ export default function RosterUpload() {
           </div>
         </div>
 
-        <button onClick={handleDownloadTemplate} className="btn-secondary text-xs py-2 px-3.5">
-          <Download className="w-4 h-4" />
-          Sample Excel Template
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={handleDownloadCsvTemplate} className="btn-secondary text-xs py-2 px-3.5">
+            <Download className="w-4 h-4" />
+            Sample CSV Template
+          </button>
+          <button onClick={handleDownloadExcelTemplate} className="btn-secondary text-xs py-2 px-3.5">
+            <Download className="w-4 h-4" />
+            Sample Excel Template
+          </button>
+        </div>
       </div>
 
-      {/* Excel Upload area */}
+      {/* Excel / CSV Upload area */}
       <div className="glass-card p-6 mb-6 fade-in">
         <div className="flex flex-col items-center">
           <div
@@ -311,25 +371,25 @@ export default function RosterUpload() {
           </div>
 
           <h3 className="text-lg font-bold mb-1" style={{ color: 'var(--color-text-primary)' }}>
-            {fileName || 'Upload Student Roster Excel Sheet'}
+            {fileName || 'Add or Update Student Roster (Excel / CSV)'}
           </h3>
           <p className="text-sm mb-4 text-center" style={{ color: 'var(--color-text-secondary)' }}>
-            Upload a <code>.xlsx</code>, <code>.xls</code>, or <code>.csv</code> mapping up to {MAX_SECTION_ROLLS}{' '}
-            roll numbers with columns: <strong>roll_number</strong>, <strong>student_id</strong>,{' '}
-            <strong>full_name</strong>
+            Upload a <code>.csv</code>, <code>.xlsx</code>, or <code>.xls</code> file (up to {MAX_SECTION_ROLLS}{' '}
+            roll numbers) with columns: <strong>roll_number</strong>, <strong>student_id</strong>,{' '}
+            <strong>full_name</strong>. Matching roll numbers update existing students automatically.
           </p>
 
           <input
             ref={fileInputRef}
             type="file"
-            accept=".xlsx,.xls,.csv"
+            accept=".xlsx,.xls,.csv,text/csv"
             onChange={handleFileSelect}
             className="hidden"
             id="roster-file"
           />
           <label htmlFor="roster-file" className="btn-primary cursor-pointer">
             <Upload className="w-4 h-4" />
-            Choose Excel File
+            Choose Excel / CSV File
           </label>
         </div>
       </div>
@@ -353,7 +413,8 @@ export default function RosterUpload() {
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="font-bold" style={{ color: 'var(--color-text-primary)' }}>
-                Excel Preview ({parsedRows.length} students)
+                Preview ({parsedRows.length} students — {previewCounts.added} new, {previewCounts.updated}{' '}
+                update{previewCounts.updated !== 1 ? 's' : ''})
               </h3>
               {parsedRows.length > MAX_SECTION_ROLLS && (
                 <p className="text-xs text-amber-400 mt-0.5">
@@ -381,22 +442,33 @@ export default function RosterUpload() {
                   <th className="text-left py-2 px-3 font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
                     Name
                   </th>
+                  <th className="text-right py-2 px-3 font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
+                    Action
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {parsedRows.map((row, i) => (
-                  <tr key={i} style={{ borderBottom: '1px solid var(--color-border-default)' }}>
-                    <td className="py-2 px-3 font-mono" style={{ color: 'var(--color-text-primary)' }}>
-                      {row.roll_number}
-                    </td>
-                    <td className="py-2 px-3 font-mono" style={{ color: 'var(--color-text-secondary)' }}>
-                      {row.student_id}
-                    </td>
-                    <td className="py-2 px-3" style={{ color: 'var(--color-text-primary)' }}>
-                      {row.full_name}
-                    </td>
-                  </tr>
-                ))}
+                {parsedRows.map((row, i) => {
+                  const isUpdate = existingRollSet.has(String(row.roll_number).trim());
+                  return (
+                    <tr key={i} style={{ borderBottom: '1px solid var(--color-border-default)' }}>
+                      <td className="py-2 px-3 font-mono" style={{ color: 'var(--color-text-primary)' }}>
+                        {row.roll_number}
+                      </td>
+                      <td className="py-2 px-3 font-mono" style={{ color: 'var(--color-text-secondary)' }}>
+                        {row.student_id}
+                      </td>
+                      <td className="py-2 px-3" style={{ color: 'var(--color-text-primary)' }}>
+                        {row.full_name}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <span className={`badge ${isUpdate ? 'badge-warning' : 'badge-success'}`}>
+                          {isUpdate ? 'Update' : 'New'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -407,7 +479,7 @@ export default function RosterUpload() {
             ) : (
               <>
                 <Check className="w-4 h-4" />
-                Save {parsedRows.length} Students to Section
+                Save / Update {parsedRows.length} Students
               </>
             )}
           </button>
@@ -446,7 +518,7 @@ export default function RosterUpload() {
           />
           <button type="submit" disabled={addingManual} className="btn-secondary text-sm py-2">
             <UserPlus className="w-4 h-4" />
-            {addingManual ? 'Saving...' : 'Add Student'}
+            {addingManual ? 'Saving...' : 'Save Student'}
           </button>
         </div>
       </form>
