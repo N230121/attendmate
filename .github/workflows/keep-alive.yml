@@ -1,0 +1,35 @@
+name: Daily Keep-Alive (9 AM IST)
+
+on:
+  schedule:
+    # 03:25 UTC = 08:55 AM IST daily (warms deployment & Supabase before 9:00 AM IST)
+    - cron: '25 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping-deployment:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render deployment
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://attendmate.onrender.com' }}
+        run: |
+          echo "Pinging $APP_URL ..."
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 "$APP_URL")
+          echo "Render response HTTP $status"
+          test "$status" -ge 200 -a "$status" -lt 400
+
+      - name: Ping Supabase health endpoint (if configured)
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "VITE_SUPABASE_URL secret not set; skipping Supabase ping."
+            exit 0
+          fi
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            "$SUPABASE_URL/auth/v1/health")
+          echo "Supabase health HTTP $status"
+          test "$status" -ge 200 -a "$status" -lt 400
