@@ -1,4 +1,4 @@
-import { memo, useState, useRef } from 'react';
+import { memo, useState } from 'react';
 import { LAB_HOUR_OPTIONS } from '../lib/constants';
 import { X } from 'lucide-react';
 
@@ -15,7 +15,6 @@ const SeatTile = memo(function SeatTile({
   onSelectHours,
 }) {
   const [hovered, setHovered] = useState(false);
-  const lastPointerType = useRef('mouse');
 
   const isLab = sessionType === 'lab';
   const isPresent = hours > 0;
@@ -30,10 +29,6 @@ const SeatTile = memo(function SeatTile({
     .filter(Boolean)
     .join(' • ');
 
-  function handlePointerDown(e) {
-    lastPointerType.current = e.pointerType || 'mouse';
-  }
-
   function handlePointerEnter(e) {
     if (isLab && e.pointerType === 'mouse') {
       setHovered(true);
@@ -46,7 +41,9 @@ const SeatTile = memo(function SeatTile({
     }
   }
 
-  function handleTileClick() {
+  function handleTileClick(e) {
+    e.stopPropagation();
+
     if (!isLab) {
       onToggleClass?.();
       return;
@@ -68,8 +65,8 @@ const SeatTile = memo(function SeatTile({
 
   return (
     <div
-      className="relative"
-      onPointerDown={handlePointerDown}
+      data-lab-seat="true"
+      className={`relative ${showHourPicker ? 'z-30' : 'z-0'}`}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
@@ -84,17 +81,17 @@ const SeatTile = memo(function SeatTile({
         {/* Lab hours badge */}
         {isLab && isPresent && (
           <span
-            className="absolute top-1 right-1 px-1 rounded text-[0.58rem] font-extrabold leading-tight"
+            className="absolute top-1 right-1 px-1.5 py-0.5 rounded-md text-[0.68rem] font-extrabold leading-none"
             style={{
               background:
                 hours === 3
                   ? 'rgba(16, 185, 129, 0.35)'
                   : hours === 2
-                  ? 'rgba(99, 102, 241, 0.35)'
-                  : 'rgba(245, 158, 11, 0.35)',
+                  ? 'rgba(99, 102, 241, 0.4)'
+                  : 'rgba(245, 158, 11, 0.38)',
               color:
-                hours === 3 ? '#6ee7b7' : hours === 2 ? '#c7d2fe' : '#fde68a',
-              border: '1px solid rgba(255, 255, 255, 0.18)',
+                hours === 3 ? '#6ee7b7' : hours === 2 ? '#e0e7ff' : '#fde68a',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
             }}
           >
             {hours}h
@@ -123,11 +120,12 @@ const SeatTile = memo(function SeatTile({
       {/* Lab Hours Picker (1 / 2 / 3) on hover (laptop) or click/tap (mobile) */}
       {showHourPicker && (
         <div
-          className="absolute left-1/2 -translate-x-1/2 bottom-0.5 z-30 flex items-center gap-1 p-1 rounded-lg shadow-2xl"
+          data-lab-seat="true"
+          className="absolute left-1/2 -translate-x-1/2 -bottom-2 z-40 flex items-center gap-1.5 p-1.5 rounded-xl shadow-2xl"
           style={{
             background: '#0f172a',
-            border: '1px solid rgba(99, 102, 241, 0.5)',
-            boxShadow: '0 10px 25px rgba(0, 0, 0, 0.65)',
+            border: '1.5px solid rgba(99, 102, 241, 0.65)',
+            boxShadow: '0 12px 28px rgba(0, 0, 0, 0.75)',
           }}
           onClick={(e) => e.stopPropagation()}
         >
@@ -138,12 +136,12 @@ const SeatTile = memo(function SeatTile({
                 key={h}
                 type="button"
                 onClick={(e) => handlePickHour(e, h)}
-                className="w-6 h-6 sm:w-6 sm:h-6 rounded text-xs font-extrabold cursor-pointer transition-all flex items-center justify-center border-none"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg text-sm sm:text-base font-extrabold cursor-pointer transition-all flex items-center justify-center border-none"
                 style={{
                   background: active
                     ? 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
-                    : 'rgba(51, 65, 85, 0.85)',
-                  color: active ? '#ffffff' : '#e2e8f0',
+                    : 'rgba(51, 65, 85, 0.9)',
+                  color: active ? '#ffffff' : '#f1f5f9',
                 }}
                 title={`Mark ${h} hour${h > 1 ? 's' : ''}`}
               >
@@ -155,14 +153,14 @@ const SeatTile = memo(function SeatTile({
             <button
               type="button"
               onClick={(e) => handlePickHour(e, 0)}
-              className="w-5 h-6 rounded text-[10px] font-bold cursor-pointer flex items-center justify-center border-none"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg text-xs font-bold cursor-pointer flex items-center justify-center border-none"
               style={{
-                background: 'rgba(239, 68, 68, 0.25)',
+                background: 'rgba(239, 68, 68, 0.28)',
                 color: '#fca5a5',
               }}
               title="Mark Absent (0 hrs)"
             >
-              <X className="w-3 h-3" />
+              <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>

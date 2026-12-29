@@ -135,14 +135,15 @@ export default function AttendanceGrid() {
     }
   }, [hoursColumnMissing, isLab]);
 
-  // Close mobile lab picker when tapping outside seats
+  // Close mobile lab picker when tapping outside any lab seat tile
   useEffect(() => {
     if (!activeLabStudentId) return;
-    function handleOutsideClick() {
+    function handleOutsidePointerDown(e) {
+      if (e.target.closest?.('[data-lab-seat="true"]')) return;
       setActiveLabStudentId(null);
     }
-    window.addEventListener('click', handleOutsideClick);
-    return () => window.removeEventListener('click', handleOutsideClick);
+    window.addEventListener('pointerdown', handleOutsidePointerDown);
+    return () => window.removeEventListener('pointerdown', handleOutsidePointerDown);
   }, [activeLabStudentId]);
 
   const toggleClassStudent = useCallback((studentId) => {
@@ -567,9 +568,9 @@ export default function AttendanceGrid() {
           </div>
 
           <div
-            className="grid gap-2.5"
+            className="grid gap-3 px-2"
             style={{
-              gridTemplateColumns: 'repeat(auto-fill, minmax(4.25rem, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(4.75rem, 1fr))',
             }}
           >
             {filteredStudents.map((student) => (
