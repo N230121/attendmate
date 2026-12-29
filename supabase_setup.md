@@ -85,14 +85,23 @@ create table attendance_sessions (
   unique (faculty_id, section_id, subject_name, session_date, session_type)
 );
 
--- Per-student attendance record within a session
+-- Per-student attendance record within a session (hours: 0=absent, 1 for class, 1..3 for lab)
 create table attendance_records (
   id uuid primary key default gen_random_uuid(),
   session_id uuid references attendance_sessions(id) on delete cascade,
   student_id uuid references students(id) on delete cascade,
   status text not null default 'absent' check (status in ('present','absent')),
+  hours int not null default 1 check (hours in (0, 1, 2, 3)),
   unique (session_id, student_id)
 );
+```
+
+*(If your `attendance_records` table already exists, run this one-time migration in Supabase SQL Editor to store variable Lab hours `1 / 2 / 3`:)*
+
+```sql
+alter table attendance_records
+  add column if not exists hours int not null default 1
+  check (hours in (0, 1, 2, 3));
 ```
 
 ### 3b. Create Auto-Profile Trigger (Locked to Authorized Users)

@@ -17,6 +17,9 @@ export const SESSION_TYPES = [
   { value: 'lab', label: 'Lab' },
 ];
 
+export const LAB_HOUR_OPTIONS = [1, 2, 3];
+export const DEFAULT_LAB_HOURS = 3;
+
 export const YEAR_LABELS = {
   E1: '1st Year',
   E2: '2nd Year',

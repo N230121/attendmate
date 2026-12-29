@@ -5,7 +5,13 @@ import { supabase } from '../lib/supabaseClient';
 import { useStudents } from '../hooks/useStudents';
 import { useAttendanceSession } from '../hooks/useAttendanceSession';
 import { useAuth } from '../context/AuthContext';
-import { SESSION_TYPES, YEAR_LABELS, getLocalDateISO } from '../lib/constants';
+import {
+  SESSION_TYPES,
+  YEAR_LABELS,
+  LAB_HOUR_OPTIONS,
+  DEFAULT_LAB_HOURS,
+  getLocalDateISO,
+} from '../lib/constants';
 import { syncAttendanceToGoogleSheets } from '../lib/googleSheets';
 import SeatTile from '../components/SeatTile';
 import GoogleSheetsModal from '../components/GoogleSheetsModal';
@@ -23,6 +29,7 @@ import {
   ExternalLink,
   AlertTriangle,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -33,11 +40,16 @@ export default function AttendanceGrid() {
 
   const [sessionDate, setSessionDate] = useState(() => getLocalDateISO());
   const [sessionType, setSessionType] = useState('class');
-  const [attendanceMap, setAttendanceMap] = useState({}); // studentId -> 'present' | 'absent'
+  // studentId -> numeric hours: 0 (absent), 1 (class present), or 1|2|3 (lab present)
+  const [hoursMap, setHoursMap] = useState({});
+  const [activeLabStudentId, setActiveLabStudentId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'list'
   const [syncResult, setSyncResult] = useState(null);
   const [showSheetsModal, setShowSheetsModal] = useState(false);
+  const [migrationWarn, setMigrationWarn] = useState(false);
+
+  const isLab = sessionType === 'lab';
 
   // Fetch the assignment details
   const { data: assignment, isLoading: assignmentLoading } = useQuery({
@@ -73,6 +85,7 @@ export default function AttendanceGrid() {
   // Fetch existing session for this date/type
   const {
     existingRecords,
+    hoursColumnMissing,
     isLoading: sessionLoading,
     saveAttendance,
     isSaving,
@@ -83,57 +96,90 @@ export default function AttendanceGrid() {
     sessionType,
   });
 
-  // Initialize attendance map from students (all absent by default)
+  // Initialize hours map from students (all 0 / absent by default)
   useEffect(() => {
     if (!students || students.length === 0) return;
 
     const map = {};
     students.forEach((s) => {
-      map[s.id] = 'absent';
+      map[s.id] = 0;
     });
 
     // Overlay any existing records
     if (existingRecords && existingRecords.length > 0) {
       existingRecords.forEach((rec) => {
         if (Object.prototype.hasOwnProperty.call(map, rec.student_id)) {
-          map[rec.student_id] = rec.status;
+          if (rec.status === 'absent') {
+            map[rec.student_id] = 0;
+          } else if (typeof rec.hours === 'number') {
+            map[rec.student_id] = rec.hours;
+          } else {
+            map[rec.student_id] = isLab ? DEFAULT_LAB_HOURS : 1;
+          }
         }
       });
     }
 
-    setAttendanceMap(map);
-  }, [students, existingRecords]);
+    setHoursMap(map);
+  }, [students, existingRecords, isLab]);
 
-  // Clear stale sync status banner when session switches
+  // Clear stale sync/picker state when session switches
   useEffect(() => {
     setSyncResult(null);
+    setActiveLabStudentId(null);
   }, [sessionDate, sessionType, assignmentId]);
 
-  const toggleStudent = useCallback((studentId) => {
-    setAttendanceMap((prev) => ({
+  useEffect(() => {
+    if (hoursColumnMissing && isLab) {
+      setMigrationWarn(true);
+    }
+  }, [hoursColumnMissing, isLab]);
+
+  // Close mobile lab picker when tapping outside seats
+  useEffect(() => {
+    if (!activeLabStudentId) return;
+    function handleOutsideClick() {
+      setActiveLabStudentId(null);
+    }
+    window.addEventListener('click', handleOutsideClick);
+    return () => window.removeEventListener('click', handleOutsideClick);
+  }, [activeLabStudentId]);
+
+  const toggleClassStudent = useCallback((studentId) => {
+    setHoursMap((prev) => ({
       ...prev,
-      [studentId]: prev[studentId] === 'present' ? 'absent' : 'present',
+      [studentId]: (prev[studentId] || 0) > 0 ? 0 : 1,
+    }));
+  }, []);
+
+  const setStudentHours = useCallback((studentId, hrs) => {
+    setHoursMap((prev) => ({
+      ...prev,
+      [studentId]: hrs,
     }));
   }, []);
 
   const markAllPresent = useCallback(() => {
-    setAttendanceMap((prev) => {
+    const defaultHrs = isLab ? DEFAULT_LAB_HOURS : 1;
+    setHoursMap((prev) => {
       const next = { ...prev };
       Object.keys(next).forEach((key) => {
-        next[key] = 'present';
+        next[key] = defaultHrs;
       });
       return next;
     });
-  }, []);
+    setActiveLabStudentId(null);
+  }, [isLab]);
 
   const resetAll = useCallback(() => {
-    setAttendanceMap((prev) => {
+    setHoursMap((prev) => {
       const next = { ...prev };
       Object.keys(next).forEach((key) => {
-        next[key] = 'absent';
+        next[key] = 0;
       });
       return next;
     });
+    setActiveLabStudentId(null);
   }, []);
 
   const filteredStudents = useMemo(() => {
@@ -148,15 +194,31 @@ export default function AttendanceGrid() {
     );
   }, [students, searchQuery]);
 
-  const presentCount = useMemo(() => {
-    return Object.values(attendanceMap).filter((s) => s === 'present').length;
-  }, [attendanceMap]);
+  const stats = useMemo(() => {
+    const values = Object.values(hoursMap);
+    const presentCount = values.filter((h) => h > 0).length;
+    const h3 = values.filter((h) => h === 3).length;
+    const h2 = values.filter((h) => h === 2).length;
+    const h1 = values.filter((h) => h === 1).length;
+    const totalHours = values.reduce((sum, h) => sum + (Number(h) || 0), 0);
+    return { presentCount, h3, h2, h1, totalHours };
+  }, [hoursMap]);
 
   const totalCount = students?.length || 0;
 
   async function handleSubmit() {
     try {
-      await saveAttendance({ attendanceMap });
+      const saveRes = await saveAttendance({ hoursMap });
+      if (saveRes?.hoursColumnMissing && isLab) {
+        setMigrationWarn(true);
+      } else {
+        setMigrationWarn(false);
+      }
+
+      const attendanceStatusMap = {};
+      Object.entries(hoursMap).forEach(([id, hrs]) => {
+        attendanceStatusMap[id] = hrs > 0 ? 'present' : 'absent';
+      });
 
       const result = await syncAttendanceToGoogleSheets({
         userId: user?.id,
@@ -171,21 +233,24 @@ export default function AttendanceGrid() {
           sessionType,
         },
         students,
-        attendanceMap,
+        attendanceMap: attendanceStatusMap,
+        hoursMap,
       });
 
       setSyncResult(result);
 
       if (result.synced) {
         toast.success(
-          `Saved ${presentCount}/${totalCount} & synced to Google Sheets (${
+          `Saved ${stats.presentCount}/${totalCount} & synced to Google Sheets (${
             result.method === 'oauth' ? 'Sheets API' : 'Webhook'
           })!`
         );
       } else if (result.skipped) {
-        toast.success(`Attendance saved! ${presentCount}/${totalCount} present.`);
+        toast.success(`Attendance saved! ${stats.presentCount}/${totalCount} present.`);
       } else {
-        toast.success(`Saved to database (${presentCount}/${totalCount}). Google Sheets sync needs attention.`);
+        toast.success(
+          `Saved to database (${stats.presentCount}/${totalCount}). Google Sheets sync needs attention.`
+        );
       }
     } catch (err) {
       toast.error('Failed to save attendance. Please try again.');
@@ -327,7 +392,7 @@ export default function AttendanceGrid() {
           <div className="flex gap-2">
             <button onClick={markAllPresent} className="btn-secondary text-xs py-2 px-3">
               <CheckSquare className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">All Present</span>
+              <span className="hidden sm:inline">{isLab ? 'All Present (3h)' : 'All Present'}</span>
             </button>
             <button onClick={resetAll} className="btn-secondary text-xs py-2 px-3">
               <RotateCcw className="w-3.5 h-3.5" />
@@ -338,7 +403,10 @@ export default function AttendanceGrid() {
 
         {/* Search + Legend */}
         {totalCount > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2" style={{ borderTop: '1px solid var(--color-border-default)' }}>
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 pt-2"
+            style={{ borderTop: '1px solid var(--color-border-default)' }}
+          >
             <div className="relative w-full sm:w-72">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
@@ -350,34 +418,66 @@ export default function AttendanceGrid() {
               />
             </div>
 
-            <div className="flex items-center gap-4 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+            <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: 'var(--color-text-secondary)' }}>
               <span className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded bg-emerald-500/30 border border-emerald-500 inline-block" />
-                Present ({presentCount})
+                Present ({stats.presentCount})
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="w-3 h-3 rounded bg-slate-600/50 border border-slate-500/50 inline-block" />
-                Absent ({totalCount - presentCount})
+                Absent ({totalCount - stats.presentCount})
               </span>
+              {isLab && (
+                <span className="flex items-center gap-1 text-indigo-300 font-medium">
+                  <Clock className="w-3.5 h-3.5" />
+                  Hover (laptop) or tap (mobile) a roll to pick 1 / 2 / 3 hrs
+                </span>
+              )}
             </div>
           </div>
         )}
       </div>
 
       {/* Counter */}
-      <div className="glass-card p-4 mb-4 flex items-center justify-between fade-in" style={{ animationDelay: '0.05s' }}>
+      <div className="glass-card p-4 mb-4 flex flex-wrap items-center justify-between gap-2 fade-in" style={{ animationDelay: '0.05s' }}>
         <div className="flex items-center gap-2">
           <Users className="w-5 h-5" style={{ color: 'var(--color-accent-start)' }} />
           <span className="font-bold text-lg" style={{ color: 'var(--color-text-primary)' }}>
             Present:
-            <span className="text-gradient ml-1.5">{presentCount}</span>
+            <span className="text-gradient ml-1.5">{stats.presentCount}</span>
             <span style={{ color: 'var(--color-text-muted)' }}> / {totalCount}</span>
           </span>
         </div>
-        <div className="text-sm font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
-          {totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 0}%
+
+        <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
+          {isLab && (
+            <span className="text-xs px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/60">
+              3h: <strong className="text-emerald-400">{stats.h3}</strong> • 2h:{' '}
+              <strong className="text-indigo-300">{stats.h2}</strong> • 1h:{' '}
+              <strong className="text-amber-300">{stats.h1}</strong>
+            </span>
+          )}
+          <span>{totalCount > 0 ? Math.round((stats.presentCount / totalCount) * 100) : 0}%</span>
         </div>
       </div>
+
+      {/* DB migration reminder if `hours` column not yet added in Supabase */}
+      {migrationWarn && isLab && (
+        <div
+          className="glass-card p-3.5 mb-4 flex items-start gap-2.5 text-xs fade-in"
+          style={{ borderColor: 'rgba(245, 158, 11, 0.4)' }}
+        >
+          <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+          <div className="text-amber-200 space-y-1">
+            <p className="font-semibold">
+              Add the <code>hours</code> column in Supabase SQL Editor to store 1/2/3 lab hours in the database:
+            </p>
+            <code className="block bg-slate-950/80 px-2.5 py-1.5 rounded text-[11px] text-slate-200">
+              alter table attendance_records add column if not exists hours int not null default 1 check (hours in (0, 1, 2, 3));
+            </code>
+          </div>
+        </div>
+      )}
 
       {/* Google Sheets sync banner */}
       {syncResult && (
@@ -441,7 +541,7 @@ export default function AttendanceGrid() {
             No students found in {assignment.section.section_name}
           </p>
           <p className="text-sm mb-4" style={{ color: 'var(--color-text-secondary)' }}>
-            Upload the student Excel roster (Roll No, Student ID, Name) for this section first.
+            Upload the student Excel / CSV roster (Roll No, Student ID, Name) for this section first.
           </p>
           <button onClick={() => navigate(`/roster/${sectionId}`)} className="btn-primary">
             Upload Roster
@@ -452,14 +552,17 @@ export default function AttendanceGrid() {
           {/* Classroom podium indicator (ticket-booking style) */}
           <div className="text-center">
             <div
-              className="mx-auto max-w-md py-1.5 px-4 rounded-b-xl text-[11px] font-bold uppercase tracking-widest"
+              className="mx-auto max-w-lg py-1.5 px-4 rounded-b-xl text-[11px] font-bold uppercase tracking-widest"
               style={{
-                background: 'linear-gradient(90deg, rgba(99,102,241,0.12), rgba(168,85,247,0.2), rgba(99,102,241,0.12))',
+                background:
+                  'linear-gradient(90deg, rgba(99,102,241,0.12), rgba(168,85,247,0.2), rgba(99,102,241,0.12))',
                 border: '1px solid rgba(99, 102, 241, 0.25)',
                 color: 'var(--color-text-secondary)',
               }}
             >
-              Classroom Front / Faculty Podium • Tap Seats to Mark Present
+              {isLab
+                ? 'Lab Session • Hover (Laptop) or Tap (Mobile) Roll to Select 1 / 2 / 3 Hours'
+                : 'Classroom Front / Faculty Podium • Tap Seats to Mark Present'}
             </div>
           </div>
 
@@ -475,8 +578,13 @@ export default function AttendanceGrid() {
                 rollNumber={student.roll_number}
                 studentId={student.student_id}
                 studentName={student.full_name}
-                isPresent={attendanceMap[student.id] === 'present'}
-                onToggle={() => toggleStudent(student.id)}
+                sessionType={sessionType}
+                hours={hoursMap[student.id] || 0}
+                isPickerOpen={activeLabStudentId === student.id}
+                onOpenPicker={() => setActiveLabStudentId(student.id)}
+                onClosePicker={() => setActiveLabStudentId(null)}
+                onToggleClass={() => toggleClassStudent(student.id)}
+                onSelectHours={(hrs) => setStudentHours(student.id, hrs)}
               />
             ))}
           </div>
@@ -497,18 +605,19 @@ export default function AttendanceGrid() {
                     Name
                   </th>
                   <th className="text-right py-2.5 px-3 font-semibold" style={{ color: 'var(--color-text-secondary)' }}>
-                    Status
+                    {isLab ? 'Hours (0–3)' : 'Status'}
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {filteredStudents.map((student) => {
-                  const isPresent = attendanceMap[student.id] === 'present';
+                  const hrs = hoursMap[student.id] || 0;
+                  const isPresent = hrs > 0;
                   return (
                     <tr
                       key={student.id}
-                      onClick={() => toggleStudent(student.id)}
-                      className="cursor-pointer hover:bg-slate-800/40 transition-colors"
+                      onClick={() => !isLab && toggleClassStudent(student.id)}
+                      className={`${!isLab ? 'cursor-pointer' : ''} hover:bg-slate-800/40 transition-colors`}
                       style={{ borderBottom: '1px solid var(--color-border-default)' }}
                     >
                       <td className="py-2.5 px-3 font-mono font-bold" style={{ color: 'var(--color-text-primary)' }}>
@@ -521,9 +630,39 @@ export default function AttendanceGrid() {
                         {student.full_name}
                       </td>
                       <td className="py-2.5 px-3 text-right">
-                        <span className={`badge ${isPresent ? 'badge-success' : 'badge-warning'}`}>
-                          {isPresent ? 'Present' : 'Absent'}
-                        </span>
+                        {isLab ? (
+                          <div className="inline-flex items-center gap-1">
+                            {[0, ...LAB_HOUR_OPTIONS].map((optionHrs) => {
+                              const active = hrs === optionHrs;
+                              return (
+                                <button
+                                  key={optionHrs}
+                                  type="button"
+                                  onClick={() => setStudentHours(student.id, optionHrs)}
+                                  className="px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border-none transition-all"
+                                  style={{
+                                    background: active
+                                      ? optionHrs === 0
+                                        ? 'rgba(239, 68, 68, 0.25)'
+                                        : 'linear-gradient(135deg, var(--color-accent-start), var(--color-accent-end))'
+                                      : 'rgba(51, 65, 85, 0.5)',
+                                    color: active
+                                      ? optionHrs === 0
+                                        ? '#fca5a5'
+                                        : '#ffffff'
+                                      : 'var(--color-text-secondary)',
+                                  }}
+                                >
+                                  {optionHrs === 0 ? 'Abs' : `${optionHrs}h`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className={`badge ${isPresent ? 'badge-success' : 'badge-warning'}`}>
+                            {isPresent ? 'Present' : 'Absent'}
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -550,7 +689,8 @@ export default function AttendanceGrid() {
             ) : (
               <>
                 <Save className="w-5 h-5" />
-                Submit Attendance & Sync Sheet ({presentCount}/{totalCount})
+                Submit Attendance & Sync Sheet ({stats.presentCount}/{totalCount}
+                {isLab ? ` • ${stats.totalHours} hrs` : ''})
               </>
             )}
           </button>

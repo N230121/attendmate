@@ -12,6 +12,7 @@ export const SHEET_HEADERS = [
   'Student Name',
   'Status',
   'Marked At',
+  'Hours',
 ];
 
 export const DEFAULT_SHEET_TAB = 'Attendance Log';
@@ -82,21 +83,34 @@ export function buildDailyRowLog({
   sessionType,
   students,
   attendanceMap,
+  hoursMap,
   markedAt = new Date().toLocaleString('en-IN'),
 }) {
-  return (students || []).map((student) => [
-    sessionDate,
-    subjectName,
-    sectionName,
-    year || '',
-    semester ? String(semester) : '',
-    sessionType === 'lab' ? 'Lab' : 'Class',
-    student.roll_number,
-    student.student_id,
-    student.full_name,
-    attendanceMap[student.id] === 'present' ? 'Present' : 'Absent',
-    markedAt,
-  ]);
+  return (students || []).map((student) => {
+    const hasHoursMap = hoursMap && Object.prototype.hasOwnProperty.call(hoursMap, student.id);
+    const hrs = hasHoursMap
+      ? Number(hoursMap[student.id]) || 0
+      : attendanceMap?.[student.id] === 'present'
+      ? sessionType === 'lab'
+        ? 3
+        : 1
+      : 0;
+
+    return [
+      sessionDate,
+      subjectName,
+      sectionName,
+      year || '',
+      semester ? String(semester) : '',
+      sessionType === 'lab' ? 'Lab' : 'Class',
+      student.roll_number,
+      student.student_id,
+      student.full_name,
+      hrs > 0 ? 'Present' : 'Absent',
+      markedAt,
+      hrs,
+    ];
+  });
 }
 
 async function sheetsFetch(url, accessToken, options = {}) {
@@ -194,13 +208,15 @@ export async function syncViaOAuthSheetsApi({
   const escapedTab = escapeSheetName(tabName);
   const readUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId
-  )}/values/${encodeURIComponent(`${escapedTab}!A1:K`)}`;
+  )}/values/${encodeURIComponent(`${escapedTab}!A1:L`)}`;
 
   const existing = await sheetsFetch(readUrl, accessToken);
   const existingValues = existing?.values || [];
 
   const sessionTypeLabel = sessionMeta.sessionType === 'lab' ? 'Lab' : 'Class';
   const hasExistingHeader = existingValues.length > 0;
+  const headerMissingHours =
+    hasExistingHeader && (existingValues[0]?.length || 0) < SHEET_HEADERS.length;
   const bodyRows = hasExistingHeader ? existingValues.slice(1) : [];
 
   const matchingSessionExists = bodyRows.some(
@@ -221,6 +237,16 @@ export async function syncViaOAuthSheetsApi({
       body: JSON.stringify({ values: [SHEET_HEADERS, ...rows] }),
     });
   } else if (!matchingSessionExists) {
+    if (headerMissingHours) {
+      const headerUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(`${escapedTab}!A1:L1`)}?valueInputOption=USER_ENTERED`;
+      await sheetsFetch(headerUrl, accessToken, {
+        method: 'PUT',
+        body: JSON.stringify({ values: [SHEET_HEADERS] }),
+      });
+    }
+
     const appendUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
     )}/values/${encodeURIComponent(`${escapedTab}!A1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
@@ -244,7 +270,7 @@ export async function syncViaOAuthSheetsApi({
 
     const clearUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
-    )}/values/${encodeURIComponent(`${escapedTab}!A1:K`)}:clear`;
+    )}/values/${encodeURIComponent(`${escapedTab}!A1:L`)}:clear`;
     await sheetsFetch(clearUrl, accessToken, { method: 'POST', body: '{}' });
 
     const updateUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -322,6 +348,7 @@ export async function syncAttendanceToGoogleSheets({
   sessionMeta,
   students,
   attendanceMap,
+  hoursMap,
 }) {
   const config = getSheetsConfig(userId);
   if (!config.autoSync) {
@@ -332,6 +359,7 @@ export async function syncAttendanceToGoogleSheets({
     ...sessionMeta,
     students,
     attendanceMap,
+    hoursMap,
   });
 
   if (rows.length === 0) {
@@ -393,7 +421,7 @@ export const APPS_SCRIPT_TEMPLATE = `function doPost(e) {
 
     var headers = payload.headers || [
       'Date', 'Subject', 'Section', 'Year', 'Semester',
-      'Session Type', 'Roll No', 'Student ID', 'Student Name', 'Status', 'Marked At'
+      'Session Type', 'Roll No', 'Student ID', 'Student Name', 'Status', 'Marked At', 'Hours'
     ];
 
     var lastRow = sheet.getLastRow();

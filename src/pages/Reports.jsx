@@ -133,7 +133,7 @@ export default function Reports() {
       (rangeMode === 'custom' || !firstDateLoading),
   });
 
-  // Fetch all records for those sessions
+  // Fetch all records for those sessions (with graceful fallback if `hours` column isn't migrated yet)
   const sessionIds = sessions?.map((s) => s.id) || [];
   const { data: records, isLoading: recordsLoading } = useQuery({
     queryKey: ['report-records', sessionIds],
@@ -141,52 +141,80 @@ export default function Reports() {
       if (sessionIds.length === 0) return [];
       const { data, error } = await supabase
         .from('attendance_records')
+        .select('session_id, student_id, status, hours')
+        .in('session_id', sessionIds);
+      if (!error) return data || [];
+
+      const isMissingHours =
+        error.code === '42703' || error.code === 'PGRST204' || /hours/i.test(error.message || '');
+      if (!isMissingHours) throw error;
+
+      const { data: legacyData, error: legacyError } = await supabase
+        .from('attendance_records')
         .select('session_id, student_id, status')
         .in('session_id', sessionIds);
-      if (error) throw error;
-      return data || [];
+      if (legacyError) throw legacyError;
+      return legacyData || [];
     },
     enabled: sessionIds.length > 0,
   });
 
   // Build pivot table data & session record map
+  const isLab = sessionType === 'lab';
+  const maxHoursPerSession = isLab ? 3 : 1;
+
   const pivotData = useMemo(() => {
     if (!students || !sessions || !records) return null;
     if (sessions.length === 0) return { rows: [], dates: [], recordMap: {} };
 
-    // Build a map: sessionId -> { studentId -> status }
+    // Build a map: sessionId -> { studentId -> { status, hours } }
     const recordMap = {};
     records.forEach((r) => {
       if (!recordMap[r.session_id]) recordMap[r.session_id] = {};
-      recordMap[r.session_id][r.student_id] = r.status;
+      const hrs =
+        r.status === 'absent'
+          ? 0
+          : typeof r.hours === 'number'
+          ? r.hours
+          : maxHoursPerSession;
+      recordMap[r.session_id][r.student_id] = {
+        status: hrs > 0 ? 'present' : 'absent',
+        hours: hrs,
+      };
     });
 
     const dates = sessions.map((s) => s.session_date);
+    const totalPossibleHours = sessions.length * maxHoursPerSession;
 
     const rows = students.map((student) => {
       let presentCount = 0;
-      const statuses = sessions.map((session) => {
-        const status = recordMap[session.id]?.[student.id] || 'absent';
-        if (status === 'present') presentCount++;
-        return status;
+      let attendedHours = 0;
+      const cellValues = sessions.map((session) => {
+        const rec = recordMap[session.id]?.[student.id];
+        const hrs = rec ? rec.hours : 0;
+        if (hrs > 0) presentCount++;
+        attendedHours += hrs;
+        return hrs;
       });
 
       const percentage =
-        sessions.length > 0 ? Math.round((presentCount / sessions.length) * 100) : 0;
+        totalPossibleHours > 0 ? Math.round((attendedHours / totalPossibleHours) * 100) : 0;
 
       return {
         id: student.id,
         roll_number: student.roll_number,
         student_id: student.student_id,
         full_name: student.full_name,
-        statuses,
+        cellValues,
         presentCount,
+        attendedHours,
+        totalPossibleHours,
         percentage,
       };
     });
 
     return { rows, dates, recordMap };
-  }, [students, sessions, records]);
+  }, [students, sessions, records, maxHoursPerSession]);
 
   function handleExportMatrix() {
     if (!pivotData || pivotData.rows.length === 0) {
@@ -199,8 +227,8 @@ export default function Reports() {
       'Student ID',
       'Name',
       ...pivotData.dates.map((d) => formatDate(d)),
-      'Present',
-      'Total',
+      isLab ? 'Attended Hrs' : 'Present',
+      isLab ? 'Total Hrs' : 'Total',
       '%',
     ];
 
@@ -210,9 +238,11 @@ export default function Reports() {
         row.roll_number,
         row.student_id,
         row.full_name,
-        ...row.statuses.map((s) => (s === 'present' ? 'P' : 'A')),
-        row.presentCount,
-        sessions.length,
+        ...row.cellValues.map((hrs) =>
+          isLab ? (hrs > 0 ? `${hrs}h` : 'A') : hrs > 0 ? 'P' : 'A'
+        ),
+        isLab ? row.attendedHours : row.presentCount,
+        isLab ? row.totalPossibleHours : sessions.length,
         row.percentage,
       ]);
     });
@@ -223,15 +253,15 @@ export default function Reports() {
       { wch: 14 },
       { wch: 25 },
       ...pivotData.dates.map(() => ({ wch: 10 })),
-      { wch: 8 },
-      { wch: 6 },
+      { wch: 12 },
+      { wch: 9 },
       { wch: 6 },
     ];
 
     const wb = utils.book_new();
     utils.book_append_sheet(wb, ws, 'Attendance');
 
-    const typeLabel = sessionType === 'lab' ? '_Lab' : '';
+    const typeLabel = isLab ? '_Lab' : '';
     const fileName = `${assignment.section.section_name}_${assignment.subject_name}${typeLabel}_${activeStartDate}_to_${activeEndDate}.xlsx`;
 
     writeFile(wb, fileName);
@@ -244,13 +274,15 @@ export default function Reports() {
       return;
     }
 
-    const typeLabel = sessionType === 'lab' ? 'Lab' : 'Class';
+    const typeLabel = isLab ? 'Lab' : 'Class';
     const sheetData = [SHEET_HEADERS];
     const exportedAt = new Date().toLocaleString('en-IN');
 
     sessions.forEach((session) => {
       const sessMap = pivotData.recordMap[session.id] || {};
       students.forEach((student) => {
+        const rec = sessMap[student.id];
+        const hrs = rec ? rec.hours : 0;
         sheetData.push([
           session.session_date,
           assignment.subject_name,
@@ -261,8 +293,9 @@ export default function Reports() {
           student.roll_number,
           student.student_id,
           student.full_name,
-          sessMap[student.id] === 'present' ? 'Present' : 'Absent',
+          hrs > 0 ? 'Present' : 'Absent',
           exportedAt,
+          hrs,
         ]);
       });
     });
@@ -280,6 +313,7 @@ export default function Reports() {
       { wch: 26 },
       { wch: 10 },
       { wch: 20 },
+      { wch: 8 },
     ];
 
     const wb = utils.book_new();
@@ -304,8 +338,12 @@ export default function Reports() {
     try {
       for (const session of sessions) {
         const sessMap = {};
+        const sessHoursMap = {};
         students.forEach((st) => {
-          sessMap[st.id] = pivotData.recordMap[session.id]?.[st.id] || 'absent';
+          const rec = pivotData.recordMap[session.id]?.[st.id];
+          const hrs = rec ? rec.hours : 0;
+          sessMap[st.id] = hrs > 0 ? 'present' : 'absent';
+          sessHoursMap[st.id] = hrs;
         });
 
         const res = await syncAttendanceToGoogleSheets({
@@ -322,6 +360,7 @@ export default function Reports() {
           },
           students,
           attendanceMap: sessMap,
+          hoursMap: sessHoursMap,
         });
 
         if (res.synced) {
@@ -635,17 +674,30 @@ export default function Reports() {
                     <td className="py-2.5 px-3 truncate" style={{ color: 'var(--color-text-primary)' }}>
                       {row.full_name}
                     </td>
-                    {row.statuses.map((status, i) => (
+                    {row.cellValues.map((hrs, i) => (
                       <td key={i} className="text-center py-2.5 px-2">
                         <span
-                          className="inline-block w-7 h-7 rounded-lg text-xs font-bold leading-7"
+                          className="inline-block w-8 h-7 rounded-lg text-xs font-bold leading-7"
                           style={{
                             background:
-                              status === 'present' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.1)',
-                            color: status === 'present' ? 'var(--color-success)' : 'var(--color-danger)',
+                              hrs === 0
+                                ? 'rgba(239, 68, 68, 0.1)'
+                                : isLab && hrs === 2
+                                ? 'rgba(99, 102, 241, 0.18)'
+                                : isLab && hrs === 1
+                                ? 'rgba(245, 158, 11, 0.18)'
+                                : 'rgba(16, 185, 129, 0.15)',
+                            color:
+                              hrs === 0
+                                ? 'var(--color-danger)'
+                                : isLab && hrs === 2
+                                ? '#a5b4fc'
+                                : isLab && hrs === 1
+                                ? 'var(--color-warning)'
+                                : 'var(--color-success)',
                           }}
                         >
-                          {status === 'present' ? 'P' : 'A'}
+                          {isLab ? (hrs > 0 ? `${hrs}h` : 'A') : hrs > 0 ? 'P' : 'A'}
                         </span>
                       </td>
                     ))}
